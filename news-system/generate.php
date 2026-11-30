@@ -1,0 +1,73 @@
+<?php
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
+require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/editorial.php';
+require_once __DIR__ . '/telegram.php';
+
+try {
+    $config = news_load_config();
+    foreach (['curl', 'simplexml', 'mbstring'] as $extension) {
+        if (!extension_loaded($extension)) {
+            throw new RuntimeException("Подключите расширение PHP {$extension}.");
+        }
+    }
+    if (empty($config['openai_api_key']) || empty($config['feeds'])) {
+        throw new RuntimeException('Задайте ключ OpenAI и доверенные RSS-ленты.');
+    }
+    if (($argv[1] ?? '') === '--check') {
+        echo "Конфигурация прочитана. Проверьте, что PHP может записывать файлы в novosti/.\n";
+        exit(0);
+    }
+    $result = news_lock($config, 'collect', static function () use ($config): bool {
+        $records = news_lock($config, 'state', static fn(): array => news_read_drafts($config));
+        $found = null;
+        $seen = [];
+        foreach ($records as $record) {
+            $seen[] = $record['source']['url'];
+            if (isset($record['topicKey']) && is_string($record['topicKey'])) {
+                $seen[] = $record['topicKey'];
+            }
+            if ($found === null && $record['status'] === 'created') {
+                $found = $record['id'];
+            }
+        }
+        if ($found === null) {
+            $draft = news_build_draft($config, $seen);
+            if ($draft === null) {
+                echo "Подходящей свежей новости не найдено.\n";
+                return true;
+            }
+            news_lock($config, 'state', static function () use ($config, $draft): void {
+                news_store_draft($config, $draft);
+            });
+            $found = $draft['id'];
+        }
+
+        news_lock($config, 'state', static function () use ($config, $found): void {
+            $path = news_record_path($config, $found);
+            $draft = news_read_json($path);
+            $messageId = news_send_for_review($config, $draft, news_image_path($config, $draft));
+            if ($messageId <= 0) {
+                throw new RuntimeException('Telegram не вернул ID сообщения. Черновик сохранён для повтора.');
+            }
+            $draft['reviewMessageId'] = $messageId;
+            $draft['reviewChatId'] = $config['telegram_chat_id'];
+            $draft['status'] = 'review';
+            news_write_json($path, $draft, 0600);
+        });
+        echo "Черновик отправлен на проверку.\n";
+        return true;
+    }, false);
+    if ($result === null) {
+        echo "Сбор новостей уже выполняется.\n";
+    }
+} catch (Throwable $error) {
+    fwrite(STDERR, 'Ошибка новостей. ' . $error->getMessage() . PHP_EOL);
+    exit(1);
+}

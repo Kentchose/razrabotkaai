@@ -6,7 +6,7 @@ declare(strict_types=1);
  * Public files are replaced atomically on the web host.
  */
 
-function news_load_config(): array
+function news_read_private_config(): array
 {
     $publicRoot = realpath(dirname(__DIR__));
     $configPath = realpath(getenv('STUDIO_NEWS_CONFIG') ?: dirname(__DIR__, 2) . '/studio-news-config.php');
@@ -17,6 +17,13 @@ function news_load_config(): array
     if (!is_array($config)) {
         throw new RuntimeException('Неверный формат конфигурации новостей.');
     }
+    return $config;
+}
+
+function news_load_config(): array
+{
+    $publicRoot = realpath(dirname(__DIR__));
+    $config = news_read_private_config();
     foreach (['telegram_bot_token', 'telegram_webhook_secret', 'site_url', 'data_dir'] as $key) {
         if (!is_string($config[$key] ?? null) || trim($config[$key]) === '') {
             throw new RuntimeException("Задайте параметр {$key}.");

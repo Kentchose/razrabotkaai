@@ -12,7 +12,7 @@ function news_telegram_request(array $config, string $method, array $parameters,
     if (!is_string($token) || !preg_match('/\A\d+:[A-Za-z0-9_-]+\z/', $token)) {
         throw new RuntimeException('Некорректная настройка Telegram-бота.');
     }
-    $methods = ['sendPhoto', 'sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup', 'getMe', 'getWebhookInfo', 'setWebhook'];
+    $methods = ['sendPhoto', 'sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup', 'getMe', 'getUpdates', 'getWebhookInfo', 'setWebhook'];
     if (!in_array($method, $methods, true)) {
         throw new InvalidArgumentException('Неизвестный метод Telegram.');
     }
@@ -47,6 +47,19 @@ function news_telegram_request(array $config, string $method, array $parameters,
         return $decoded['result'];
     } finally {
         curl_close($curl);
+    }
+}
+
+function news_telegram_check_identity(array $config): void
+{
+    $expected = ltrim($config['telegram_bot_username'] ?? '', '@');
+    if ($expected === '') {
+        return;
+    }
+    $bot = news_telegram_request($config, 'getMe', []);
+    if (!is_array($bot) || ($bot['is_bot'] ?? false) !== true
+        || !is_string($bot['username'] ?? null) || strcasecmp($bot['username'], $expected) !== 0) {
+        throw new RuntimeException('Токен принадлежит другому боту. Проверьте telegram_bot_username и токен.');
     }
 }
 

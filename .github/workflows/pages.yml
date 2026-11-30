@@ -26,6 +26,8 @@ jobs:
         run: |
           mkdir _site
           cp -r assets uslugi otrasli blog tarify etapy bezopasnost _site/
+          mkdir _site/novosti
+          cp novosti/index.html _site/novosti/
           cp *.html robots.txt _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

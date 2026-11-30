@@ -65,7 +65,7 @@
     const category = nonemptyText(item.category);
     const sourceName = nonemptyText(item.source?.name);
     const sourceUrl = httpsAddress(item.source?.url);
-    if (!title || !summary || !category || !sourceName || !sourceUrl || !Array.isArray(item.paragraphs)) return null;
+    if (!title || !summary || !category || !Array.isArray(item.paragraphs)) return null;
 
     const imageKind = item.imageKind === 'template' ? 'template' : 'ai';
     const paragraphs = item.paragraphs.map(nonemptyText);
@@ -81,11 +81,11 @@
       category,
       paragraphs,
       publishedAt: item.publishedAt,
-      source: {
+      source: sourceName && sourceUrl ? {
         name: sourceName,
         url: sourceUrl,
         publishedAt: validDate(item.source.publishedAt) ? item.source.publishedAt : null,
-      },
+      } : null,
       image,
       imageKind,
     };
@@ -146,7 +146,8 @@
     const body = element('div', 'news-card-body');
     const heading = element('h3');
     heading.append(link(articlePath(item.id), item.title, 'news-card-title'));
-    body.append(metadata(item), heading, element('p', 'news-summary', item.summary), sourceLink(item.source));
+    body.append(metadata(item), heading, element('p', 'news-summary', item.summary));
+    if (item.source) body.append(sourceLink(item.source));
     if (item.image) card.append(cover(item, 'news-card-image', true));
     card.append(body);
     return card;
@@ -167,7 +168,7 @@
     const summary = element('p', 'news-article-summary', item.summary);
     const body = element('div', 'news-article-body');
     const source = element('div', 'news-article-source');
-    source.append(sourceLink(item.source, true));
+    if (item.source) source.append(sourceLink(item.source, true));
     if (item.image) {
       source.append(element('span', 'note', item.imageKind === 'template' ? 'Фирменная обложка' : 'Иллюстрация сгенерирована ИИ'));
     }

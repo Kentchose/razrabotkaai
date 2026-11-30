@@ -254,6 +254,9 @@ function news_moderate(array $config, string $id, string $decision, int $chatId,
             throw new RuntimeException('Иллюстрация черновика повреждена.');
         }
         $item = array_intersect_key($draft, array_flip(['id', 'title', 'summary', 'paragraphs', 'category', 'source']));
+        if (($draft['omitSource'] ?? false) === true) {
+            unset($item['source']);
+        }
         $item['publishedAt'] = news_now();
         $item['image'] = 'media/' . $id . '.' . $draft['imageExtension'];
         $item['imageKind'] = ($draft['imageKind'] ?? null) === 'template' ? 'template' : 'ai';

@@ -158,6 +158,7 @@ function news_editorial_candidates(string $xml, array $feed, int $now, int $cuto
         $ageHours = max(0, ($now - $published) / 3600);
         $result[] = [
             'source' => ['name' => $feed['name'], 'url' => $url, 'publishedAt' => gmdate('c', $published)],
+            'omitSource' => $feed['omit_source'] ?? false,
             'title' => $title,
             'excerpt' => $excerpt,
             'topicKey' => hash('sha256', $topic),
@@ -196,6 +197,7 @@ function news_editorial_collect(array $config, array $seen): array
         $feed = [
             'name' => news_editorial_text($entry['name'], 80),
             'hosts' => $hosts,
+            'omit_source' => ($entry['omit_source'] ?? false) === true,
             'weight' => max(0, min(10, (int) ($entry['weight'] ?? 0))),
             'upgrade_http_article_urls' => ($entry['upgrade_http_article_urls'] ?? false) === true,
             'require_ai_topic' => ($entry['require_ai_topic'] ?? false) === true,
@@ -221,7 +223,8 @@ function news_editorial_collect(array $config, array $seen): array
     foreach ($candidates as $item) {
         $url = $item['source']['url'];
         $topicKey = 'topic:' . $item['topicKey'];
-        if (isset($known[$url]) || isset($known[$topicKey])) {
+        if ((($config['editorial_mode'] ?? 'rss') === 'openai' && !$item['omitSource']) ||
+            isset($known[$url]) || isset($known[$topicKey])) {
             continue;
         }
         $known[$url] = true;
@@ -255,6 +258,33 @@ function news_editorial_openai(array $config, string $path, array $payload, int 
     return $data;
 }
 
+function news_editorial_article_body(string $url): ?string
+{
+    $html = news_editorial_request($url, ['Accept: text/html'], 10, 3 * 1024 * 1024);
+    $document = new DOMDocument();
+    if (!$document->loadHTML('<?xml encoding="UTF-8">' . $html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
+        return null;
+    }
+
+    $xpath = new DOMXPath($document);
+    foreach (['//*[@itemprop="articleBody"]', '//article'] as $selector) {
+        foreach ($xpath->query($selector) as $container) {
+            $paragraphs = [];
+            foreach ($xpath->query('.//p[not(ancestor::aside or ancestor::nav or ancestor::footer or ancestor::form)]', $container) as $node) {
+                $paragraph = news_editorial_text($node->textContent, 2000);
+                if (mb_strlen($paragraph, 'UTF-8') >= 50) {
+                    $paragraphs[] = $paragraph;
+                }
+            }
+            $body = implode("\n\n", array_unique($paragraphs));
+            if (count($paragraphs) >= 3 && mb_strlen($body, 'UTF-8') >= 600) {
+                return mb_substr($body, 0, 18000, 'UTF-8');
+            }
+        }
+    }
+    return null;
+}
+
 function news_editorial_article(array $config, array $shortlist): array
 {
     $categories = ['Инструменты', 'Автоматизация', 'Исследования', 'Рынок'];
@@ -262,8 +292,7 @@ function news_editorial_article(array $config, array $shortlist): array
     foreach ($shortlist as $index => $item) {
         $sources[(string) ($index + 1)] = [
             'title' => $item['title'],
-            'excerpt' => $item['excerpt'],
-            'publisher' => $item['source']['name'],
+            'body' => $item['body'],
             'publishedAt' => $item['source']['publishedAt'],
         ];
     }
@@ -276,7 +305,7 @@ function news_editorial_article(array $config, array $shortlist): array
         'Не объединяй факты нескольких источников. Укажи ровно идентификатор выбранного кандидата. ' .
         'Не выдумывай детали, даты, цифры, результаты, оценки и доступность. Планы описывай как планы. ' .
         'Исследования описывай на уровне цели и результата, без экспериментальных инструкций. ' .
-        'При кратком источнике пиши кратко. Заголовок до 110 знаков, лид до 230 знаков, 2–3 абзаца по 60–300 знаков. ' .
+        'Опирайся на основной текст статьи. Не упоминай издание и не добавляй ссылку. Заголовок до 110 знаков, лид до 230 знаков, 3–6 абзацев по 60–400 знаков. ' .
         'Дай отдельное описание нейтральной иллюстрации на английском. Без текста на картинке, логотипов и реальных людей. ' .
         'В полях заметки не используй HTML, Markdown и ссылки.';
 
@@ -328,7 +357,7 @@ function news_editorial_parse_article(array $response, array $shortlist, array $
     if (($response['status'] ?? '') !== 'completed' || !isset($shortlist[$sourceIndex]) ||
         !in_array($article['category'] ?? null, $categories, true) ||
         !is_array($article['paragraphs'] ?? null) ||
-        !array_is_list($article['paragraphs']) || count($article['paragraphs']) < 2 || count($article['paragraphs']) > 3) {
+        !array_is_list($article['paragraphs']) || count($article['paragraphs']) < 3 || count($article['paragraphs']) > 6) {
         throw new RuntimeException('Текст новости не прошёл проверку формата.');
     }
 
@@ -340,6 +369,7 @@ function news_editorial_parse_article(array $response, array $shortlist, array $
     $article['imageScene'] = news_editorial_output_text($article['imageScene'] ?? null, 12, 500, false);
     $selected = $shortlist[$sourceIndex];
     $article['source'] = $selected['source'];
+    $article['omitSource'] = $selected['omitSource'];
     $article['topicKey'] = 'topic:' . $selected['topicKey'];
     return $article;
 }
@@ -452,7 +482,23 @@ function news_build_draft(array $config, array $seen): ?array
     }
 
     if ($mode === 'openai') {
-        $article = news_editorial_article($config, $candidates);
+        $readable = [];
+        foreach ($candidates as $candidate) {
+            try {
+                $body = news_editorial_article_body($candidate['source']['url']);
+            } catch (RuntimeException $error) {
+                error_log('[news] Не удалось загрузить статью: ' . $error->getMessage());
+                continue;
+            }
+            if ($body !== null) {
+                $candidate['body'] = $body;
+                $readable[] = $candidate;
+            }
+        }
+        if (!$readable) {
+            return null;
+        }
+        $article = news_editorial_article($config, $readable);
         $article['imageBytes'] = news_editorial_image($config, $article['imageScene']);
         $article['imageKind'] = 'ai';
     } else {
@@ -467,6 +513,7 @@ function news_build_draft(array $config, array $seen): ?array
         'category' => $article['category'],
         'topicKey' => $article['topicKey'],
         'source' => $article['source'],
+        'omitSource' => $article['omitSource'] ?? false,
         'createdAt' => gmdate('c'),
         'imageBytes' => $article['imageBytes'],
         'imageExtension' => 'png',

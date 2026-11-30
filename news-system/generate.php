@@ -24,6 +24,9 @@ try {
     if (empty($config['feeds'])) {
         throw new RuntimeException('Задайте доверенные RSS-ленты.');
     }
+    if ($mode === 'openai' && !extension_loaded('dom')) {
+        throw new RuntimeException('Для чтения статей подключите расширение PHP dom.');
+    }
     if ($mode === 'openai' && empty($config['openai_api_key'])) {
         throw new RuntimeException('Для режима openai нужен ключ OpenAI.');
     }
@@ -38,7 +41,7 @@ try {
         echo "Конфигурация прочитана. Проверьте, что PHP может записывать файлы в novosti/.\n";
         exit(0);
     }
-    $result = news_lock($config, 'collect', static function () use ($config): bool {
+    $result = news_lock($config, 'collect', static function () use ($config, $mode): bool {
         $records = news_lock($config, 'state', static fn(): array => news_read_drafts($config));
         $found = null;
         $seen = [];
@@ -47,7 +50,8 @@ try {
             if (isset($record['topicKey']) && is_string($record['topicKey'])) {
                 $seen[] = $record['topicKey'];
             }
-            if ($found === null && $record['status'] === 'created') {
+            if ($found === null && $record['status'] === 'created' &&
+                ($mode !== 'openai' || ($record['omitSource'] ?? false) === true)) {
                 $found = $record['id'];
             }
         }

@@ -14,6 +14,7 @@ return [
     'openai_text_model' => 'gpt-4.1-mini',
     'openai_image_model' => 'gpt-image-1',
     'max_age_hours' => 168,
+    // Add 'omit_source' => true to feeds permitted for publication without attribution.
     'feeds' => [
         [
             'name' => 'MIT Technology Review',

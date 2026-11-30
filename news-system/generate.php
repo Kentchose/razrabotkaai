@@ -17,10 +17,24 @@ try {
             throw new RuntimeException("Подключите расширение PHP {$extension}.");
         }
     }
-    if (empty($config['openai_api_key']) || empty($config['feeds'])) {
-        throw new RuntimeException('Задайте ключ OpenAI и доверенные RSS-ленты.');
+    $mode = $config['editorial_mode'] ?? 'rss';
+    if (!in_array($mode, ['rss', 'openai'], true)) {
+        throw new RuntimeException('Режим новостей должен быть rss или openai.');
+    }
+    if (empty($config['feeds'])) {
+        throw new RuntimeException('Задайте доверенные RSS-ленты.');
+    }
+    if ($mode === 'openai' && empty($config['openai_api_key'])) {
+        throw new RuntimeException('Для режима openai нужен ключ OpenAI.');
     }
     if (($argv[1] ?? '') === '--check') {
+        if ($mode === 'rss') {
+            foreach (['tools', 'automation', 'research', 'market'] as $cover) {
+                if (!is_readable(__DIR__ . '/covers/' . $cover . '.png')) {
+                    throw new RuntimeException('Проверьте, что файлы обложек загружены в news-system/covers/.');
+                }
+            }
+        }
         echo "Конфигурация прочитана. Проверьте, что PHP может записывать файлы в novosti/.\n";
         exit(0);
     }

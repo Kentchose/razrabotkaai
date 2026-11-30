@@ -249,6 +249,7 @@ function news_moderate(array $config, string $id, string $decision, int $chatId,
         $item = array_intersect_key($draft, array_flip(['id', 'title', 'summary', 'paragraphs', 'category', 'source']));
         $item['publishedAt'] = news_now();
         $item['image'] = 'media/' . $id . '.' . $draft['imageExtension'];
+        $item['imageKind'] = ($draft['imageKind'] ?? null) === 'template' ? 'template' : 'ai';
         $publicDir = dirname(news_public_feed_path());
         news_make_dir($publicDir . '/media', 0755);
         news_write_file($publicDir . '/' . $item['image'], $image, 0644);

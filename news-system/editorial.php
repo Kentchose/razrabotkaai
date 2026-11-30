@@ -96,14 +96,18 @@ function news_editorial_xml_field(SimpleXMLElement $item, string ...$names): str
     return '';
 }
 
-function news_editorial_item_url(SimpleXMLElement $item, array $hosts): ?string
+function news_editorial_item_url(SimpleXMLElement $item, array $feed): ?string
 {
     foreach ($item->xpath('./*[local-name()="link"]') ?: [] as $link) {
         $rel = (string) $link['rel'];
         if ($rel !== '' && $rel !== 'alternate') {
             continue;
         }
-        $url = news_editorial_url((string) ($link['href'] ?? $link), $hosts);
+        $url = trim((string) ($link['href'] ?? $link));
+        if (($feed['upgrade_http_article_urls'] ?? false) === true && str_starts_with($url, 'http://bair.berkeley.edu/')) {
+            $url = 'https://' . substr($url, strlen('http://'));
+        }
+        $url = news_editorial_url($url, $feed['hosts']);
         if ($url !== null) {
             return $url;
         }
@@ -132,7 +136,7 @@ function news_editorial_candidates(string $xml, array $feed, int $now, int $cuto
     $items = $document->xpath('//*[local-name()="item" or local-name()="entry"]') ?: [];
     $result = [];
     foreach (array_slice($items, 0, 80) as $item) {
-        $url = news_editorial_item_url($item, $feed['hosts']);
+        $url = news_editorial_item_url($item, $feed);
         $title = news_editorial_text(news_editorial_xml_field($item, 'title'), 200);
         $excerpt = news_editorial_text(news_editorial_xml_field($item, 'description', 'summary', 'content', 'encoded'), 2600);
         $date = news_editorial_xml_field($item, 'pubDate', 'published', 'date', 'updated');
@@ -140,6 +144,9 @@ function news_editorial_candidates(string $xml, array $feed, int $now, int $cuto
 
         if ($url === null || $title === '' || mb_strlen($excerpt, 'UTF-8') < 70 ||
             $published === false || $published < $cutoff || $published > $now + 3600) {
+            continue;
+        }
+        if (($feed['require_ai_topic'] ?? false) === true && !news_editorial_has_ai_topic($title . ' ' . $excerpt)) {
             continue;
         }
 
@@ -158,6 +165,14 @@ function news_editorial_candidates(string $xml, array $feed, int $now, int $cuto
         ];
     }
     return $result;
+}
+
+function news_editorial_has_ai_topic(string $text): bool
+{
+    return (bool) preg_match(
+        '/\b(?:AI|LLMs?|RAG|GPT|ChatGPT|Gemini|Claude|Copilot|agentic|automation|fine[- ]tuning|embeddings?|machine learning|deep learning|artificial intelligence|large language models?|neural networks?|generative models?|computer vision|diffusion models?)\b|ИИ|искусственн\p{L}*\s+интеллект|автоматизац|нейросет/iu',
+        $text
+    );
 }
 
 function news_editorial_collect(array $config, array $seen): array
@@ -182,6 +197,8 @@ function news_editorial_collect(array $config, array $seen): array
             'name' => news_editorial_text($entry['name'], 80),
             'hosts' => $hosts,
             'weight' => max(0, min(10, (int) ($entry['weight'] ?? 0))),
+            'upgrade_http_article_urls' => ($entry['upgrade_http_article_urls'] ?? false) === true,
+            'require_ai_topic' => ($entry['require_ai_topic'] ?? false) === true,
         ];
 
         try {
@@ -369,25 +386,90 @@ function news_editorial_parse_image(array $response): string
     return $image;
 }
 
+function news_editorial_rss_cover(string $text): array
+{
+    return match (true) {
+        (bool) preg_match('/\b(?:research|scientists?|study|benchmarks?|evaluation|dataset|papers?)\b|исследован|уч[её]н|научн/iu', $text) =>
+            ['Исследования', 'research.png'],
+        (bool) preg_match('/\b(?:funding|acquisitions?|markets?|revenue|investment|raises?|partnership)\b|инвестиц|рынок|рынк|выручк/iu', $text) =>
+            ['Рынок', 'market.png'],
+        (bool) preg_match('/\b(?:agents?|automation|workflows?|productivity|enterprise)\b|автоматизац|агент|бизнес/iu', $text) =>
+            ['Автоматизация', 'automation.png'],
+        default => ['Инструменты', 'tools.png'],
+    };
+}
+
+function news_editorial_rss_words(string $value): array
+{
+    return preg_split('/\s+/u', trim($value), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+}
+
+function news_editorial_rss_preview(array $words, int $maxWords): string
+{
+    $text = implode(' ', array_slice($words, 0, $maxWords));
+    if (count($words) <= $maxWords) {
+        return $text;
+    }
+    return rtrim($text, ' .,:;!?') . '…';
+}
+
+function news_editorial_rss_article(array $candidate): array
+{
+    [$category, $file] = news_editorial_rss_cover($candidate['title']);
+    $path = __DIR__ . '/covers/' . $file;
+    $bytes = @file_get_contents($path, false, null, 0, 1024 * 1024 + 1);
+    $info = is_string($bytes) && strlen($bytes) <= 1024 * 1024 ? @getimagesizefromstring($bytes) : false;
+    if ($info === false || $info[2] !== IMAGETYPE_PNG ||
+        !str_ends_with($bytes, "\0\0\0\0IEND\xAE\x42\x60\x82")) {
+        throw new RuntimeException('Не найдена корректная обложка для рубрики новостей.');
+    }
+
+    $titleWords = news_editorial_rss_words($candidate['title']);
+    $excerptWords = news_editorial_rss_words($candidate['excerpt']);
+    return [
+        'title' => news_editorial_rss_preview($titleWords, 18),
+        'summary' => news_editorial_rss_preview($excerptWords, min(20, 25 - min(18, count($titleWords)))),
+        'paragraphs' => [],
+        'category' => $category,
+        'topicKey' => 'topic:' . $candidate['topicKey'],
+        'source' => $candidate['source'],
+        'imageBytes' => $bytes,
+        'imageKind' => 'template',
+    ];
+}
+
 /** Returns one unpublished draft or null when no new eligible story is available. */
 function news_build_draft(array $config, array $seen): ?array
 {
+    $mode = $config['editorial_mode'] ?? 'rss';
+    if ($mode !== 'rss' && $mode !== 'openai') {
+        throw new RuntimeException('Для новостей укажите режим rss или openai.');
+    }
+
     $candidates = news_editorial_collect($config, $seen);
     if (!$candidates) {
         return null;
     }
-    $article = news_editorial_article($config, $candidates);
-    $source = $article['source'];
+
+    if ($mode === 'openai') {
+        $article = news_editorial_article($config, $candidates);
+        $article['imageBytes'] = news_editorial_image($config, $article['imageScene']);
+        $article['imageKind'] = 'ai';
+    } else {
+        $article = news_editorial_rss_article($candidates[0]);
+    }
+
     return [
-        'id' => substr(hash('sha256', $source['url']), 0, 24),
+        'id' => substr(hash('sha256', $article['source']['url']), 0, 24),
         'title' => $article['title'],
         'summary' => $article['summary'],
         'paragraphs' => $article['paragraphs'],
         'category' => $article['category'],
         'topicKey' => $article['topicKey'],
-        'source' => $source,
+        'source' => $article['source'],
         'createdAt' => gmdate('c'),
-        'imageBytes' => news_editorial_image($config, $article['imageScene']),
+        'imageBytes' => $article['imageBytes'],
         'imageExtension' => 'png',
+        'imageKind' => $article['imageKind'],
     ];
 }

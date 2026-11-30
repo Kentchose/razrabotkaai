@@ -67,8 +67,9 @@
     const sourceUrl = httpsAddress(item.source?.url);
     if (!title || !summary || !category || !sourceName || !sourceUrl || !Array.isArray(item.paragraphs)) return null;
 
+    const imageKind = item.imageKind === 'template' ? 'template' : 'ai';
     const paragraphs = item.paragraphs.map(nonemptyText);
-    if (!paragraphs.length || paragraphs.some(paragraph => !paragraph)) return null;
+    if ((!paragraphs.length && imageKind !== 'template') || paragraphs.some(paragraph => !paragraph)) return null;
 
     const imageStem = 'media/' + item.id;
     const image = item.image === imageStem + '.png' || item.image === imageStem + '.webp' ? item.image : null;
@@ -86,6 +87,7 @@
         publishedAt: validDate(item.source.publishedAt) ? item.source.publishedAt : null,
       },
       image,
+      imageKind,
     };
   }
 
@@ -166,7 +168,9 @@
     const body = element('div', 'news-article-body');
     const source = element('div', 'news-article-source');
     source.append(sourceLink(item.source, true));
-    if (item.image) source.append(element('span', 'note', 'Иллюстрация сгенерирована ИИ'));
+    if (item.image) {
+      source.append(element('span', 'note', item.imageKind === 'template' ? 'Фирменная обложка' : 'Иллюстрация сгенерирована ИИ'));
+    }
     body.append(...item.paragraphs.map(paragraph => element('p', null, paragraph)), source,
       link('./', 'Все новости', 'news-back'));
 

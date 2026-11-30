@@ -41,7 +41,6 @@ function news_editorial_request(
         CURLOPT_USERAGENT => 'RazrabotkaAI-News/1.0 (+https://razrabotka-ii.ru/novosti/)',
         CURLOPT_CONNECTTIMEOUT => 5,
         CURLOPT_TIMEOUT => $timeout,
-        CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
         CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_ENCODING => '',
         CURLOPT_WRITEFUNCTION => static function ($unused, string $chunk) use (&$response, $limit): int {
@@ -52,6 +51,11 @@ function news_editorial_request(
             return strlen($chunk);
         },
     ]);
+    if (defined('CURLOPT_PROTOCOLS_STR')) {
+        curl_setopt($handle, CURLOPT_PROTOCOLS_STR, 'HTTPS');
+    } else {
+        curl_setopt($handle, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+    }
 
     if ($payload !== null) {
         curl_setopt($handle, CURLOPT_POST, true);
@@ -61,12 +65,8 @@ function news_editorial_request(
         ));
     }
 
-    try {
-        $ok = curl_exec($handle);
-        $status = (int) curl_getinfo($handle, CURLINFO_HTTP_CODE);
-    } finally {
-        curl_close($handle);
-    }
+    $ok = curl_exec($handle);
+    $status = (int) curl_getinfo($handle, CURLINFO_HTTP_CODE);
 
     if ($ok === false || $status !== 200 || $response === '') {
         throw new RuntimeException('Не удалось получить данные редакции (HTTP ' . $status . ').');
@@ -258,6 +258,7 @@ function news_editorial_article(array $config, array $shortlist): array
         'Напиши оригинальную короткую заметку на русском, своими словами, без цитирования предложений. ' .
         'Не объединяй факты нескольких источников. Укажи ровно идентификатор выбранного кандидата. ' .
         'Не выдумывай детали, даты, цифры, результаты, оценки и доступность. Планы описывай как планы. ' .
+        'Исследования описывай на уровне цели и результата, без экспериментальных инструкций. ' .
         'При кратком источнике пиши кратко. Заголовок до 110 знаков, лид до 230 знаков, 2–3 абзаца по 60–300 знаков. ' .
         'Дай отдельное описание нейтральной иллюстрации на английском. Без текста на картинке, логотипов и реальных людей. ' .
         'В полях заметки не используй HTML, Markdown и ссылки.';
@@ -288,6 +289,11 @@ function news_editorial_article(array $config, array $shortlist): array
         ]],
     ], 55, 2 * 1024 * 1024);
 
+    return news_editorial_parse_article($response, $shortlist, $categories);
+}
+
+function news_editorial_parse_article(array $response, array $shortlist, array $categories): array
+{
     $output = '';
     foreach ($response['output'] ?? [] as $message) {
         if (($message['type'] ?? '') !== 'message') {
@@ -301,7 +307,8 @@ function news_editorial_article(array $config, array $shortlist): array
     }
     $article = json_decode($output, true, 12);
     $sourceId = is_array($article) ? ($article['sourceId'] ?? null) : null;
-    if (($response['status'] ?? '') !== 'completed' || !is_string($sourceId) || !isset($sources[$sourceId]) ||
+    $sourceIndex = is_string($sourceId) && preg_match('/^[1-5]$/D', $sourceId) ? (int) $sourceId - 1 : -1;
+    if (($response['status'] ?? '') !== 'completed' || !isset($shortlist[$sourceIndex]) ||
         !in_array($article['category'] ?? null, $categories, true) ||
         !is_array($article['paragraphs'] ?? null) ||
         !array_is_list($article['paragraphs']) || count($article['paragraphs']) < 2 || count($article['paragraphs']) > 3) {
@@ -314,7 +321,7 @@ function news_editorial_article(array $config, array $shortlist): array
         $article['paragraphs'][$index] = news_editorial_output_text($paragraph, 40, 400);
     }
     $article['imageScene'] = news_editorial_output_text($article['imageScene'] ?? null, 12, 500, false);
-    $selected = $shortlist[(int) $sourceId - 1];
+    $selected = $shortlist[$sourceIndex];
     $article['source'] = $selected['source'];
     $article['topicKey'] = 'topic:' . $selected['topicKey'];
     return $article;
@@ -347,10 +354,16 @@ function news_editorial_image(array $config, string $scene): string
         'output_format' => 'png',
     ], 180, 13 * 1024 * 1024);
 
+    return news_editorial_parse_image($response);
+}
+
+function news_editorial_parse_image(array $response): string
+{
     $encoded = $response['data'][0]['b64_json'] ?? null;
     $image = is_string($encoded) ? base64_decode($encoded, true) : false;
     $info = is_string($image) && strlen($image) <= 9 * 1024 * 1024 ? @getimagesizefromstring($image) : false;
-    if ($info === false || $info[2] !== IMAGETYPE_PNG || $info[0] !== 1536 || $info[1] !== 1024) {
+    if ($info === false || $info[2] !== IMAGETYPE_PNG || $info[0] !== 1536 || $info[1] !== 1024 ||
+        !str_ends_with($image, "\0\0\0\0IEND\xAE\x42\x60\x82")) {
         throw new RuntimeException('Иллюстрация новости не прошла проверку.');
     }
     return $image;

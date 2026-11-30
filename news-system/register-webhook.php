@@ -12,6 +12,14 @@ require_once __DIR__ . '/telegram.php';
 try {
     $config = news_load_config();
     $target = $config['site_url'] . '/news-telegram.php';
+    $expectedUsername = ltrim($config['telegram_bot_username'] ?? '', '@');
+    if ($expectedUsername !== '') {
+        $bot = news_telegram_request($config, 'getMe', []);
+        if (!is_array($bot) || ($bot['is_bot'] ?? false) !== true
+            || !is_string($bot['username'] ?? null) || strcasecmp($bot['username'], $expectedUsername) !== 0) {
+            throw new RuntimeException('Токен принадлежит другому боту. Проверьте telegram_bot_username и токен.');
+        }
+    }
     $current = news_telegram_request($config, 'getWebhookInfo', []);
     if (!is_array($current) || !is_string($current['url'] ?? null)) {
         throw new RuntimeException('Telegram не подтвердил текущий вебхук.');

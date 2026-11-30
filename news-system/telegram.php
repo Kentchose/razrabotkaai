@@ -12,7 +12,7 @@ function news_telegram_request(array $config, string $method, array $parameters,
     if (!is_string($token) || !preg_match('/\A\d+:[A-Za-z0-9_-]+\z/', $token)) {
         throw new RuntimeException('Некорректная настройка Telegram-бота.');
     }
-    $methods = ['sendPhoto', 'sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup', 'getWebhookInfo', 'setWebhook'];
+    $methods = ['sendPhoto', 'sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup', 'getMe', 'getWebhookInfo', 'setWebhook'];
     if (!in_array($method, $methods, true)) {
         throw new InvalidArgumentException('Неизвестный метод Telegram.');
     }

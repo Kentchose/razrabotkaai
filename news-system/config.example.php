@@ -77,6 +77,7 @@ return [
         // AI Trends is paused because its feed currently returns a suspension page.
     ],
 
+    'telegram_bot_username' => 'razrabotkaii_bot',
     'telegram_bot_token' => '',
     'telegram_chat_id' => 0,
     'telegram_moderator_ids' => [],

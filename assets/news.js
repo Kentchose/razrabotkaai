@@ -169,11 +169,12 @@
     const body = element('div', 'news-article-body');
     const source = element('div', 'news-article-source');
     if (item.source) source.append(sourceLink(item.source, true));
-    if (item.image) {
-      source.append(element('span', 'note', item.imageKind === 'template' ? 'Фирменная обложка' : 'Иллюстрация сгенерирована ИИ'));
+    if (item.image && item.imageKind !== 'template') {
+      source.append(element('span', 'note', 'Иллюстрация сгенерирована ИИ'));
     }
-    body.append(...item.paragraphs.map(paragraph => element('p', null, paragraph)), source,
-      link('./', 'Все новости', 'news-back'));
+    body.append(...item.paragraphs.map(paragraph => element('p', null, paragraph)));
+    if (source.childNodes.length) body.append(source);
+    body.append(link('./', 'Все новости', 'news-back'));
 
     page.article.append(metadata(item), title, summary);
     if (item.image) page.article.append(cover(item, 'news-article-cover', false));

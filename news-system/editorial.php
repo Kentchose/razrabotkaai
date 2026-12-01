@@ -366,11 +366,29 @@ function news_editorial_gigachat_cover(array $config, array $article): string
     }
     $bytes = news_editorial_request('https://api.giga.chat/v1/files/' . $match[1] . '/content', $headers, 25, 8 * 1024 * 1024);
     $info = @getimagesizefromstring($bytes);
-    if (!$info || $info[2] !== IMAGETYPE_PNG || max($info[0], $info[1]) > 4096 ||
-        !str_ends_with($bytes, "\0\0\0\0IEND\xAE\x42\x60\x82")) {
-        throw new RuntimeException('GigaChat вернул неподдерживаемую обложку.');
+    if (!$info || max($info[0], $info[1]) > 4096 ||
+        !in_array($info[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_WEBP], true)) {
+        throw new RuntimeException('GigaChat вернул неподдерживаемый формат изображения.');
     }
-    return $bytes;
+    if ($info[2] === IMAGETYPE_PNG && str_ends_with($bytes, "\0\0\0\0IEND\xAE\x42\x60\x82")) {
+        return $bytes;
+    }
+    $image = function_exists('imagecreatefromstring') ? @imagecreatefromstring($bytes) : false;
+    if ($image === false) {
+        throw new RuntimeException('Не удалось декодировать обложку GigaChat.');
+    }
+    ob_start();
+    try {
+        $ok = imagepng($image);
+        $png = ob_get_contents();
+    } finally {
+        ob_end_clean();
+    }
+    if (!$ok || !is_string($png) || strlen($png) > 8 * 1024 * 1024 ||
+        !str_ends_with($png, "\0\0\0\0IEND\xAE\x42\x60\x82")) {
+        throw new RuntimeException('Не удалось преобразовать обложку GigaChat в PNG.');
+    }
+    return $png;
 }
 
 function news_editorial_gigachat_full_article(array $config, array $candidate): array

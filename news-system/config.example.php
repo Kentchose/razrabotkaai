@@ -10,6 +10,9 @@ return [
     'data_dir' => __DIR__ . '/studio-news-data',
 
     'editorial_mode' => 'rss', // Use 'openai' for Russian rewrites and generated art.
+    'gigachat_auth_key' => '',
+    'gigachat_scope' => 'GIGACHAT_API_PERS',
+    'gigachat_model' => 'GigaChat',
     'openai_api_key' => '',
     'openai_text_model' => 'gpt-4.1-mini',
     'openai_image_model' => 'gpt-image-1',

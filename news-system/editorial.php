@@ -32,7 +32,7 @@ function news_editorial_request(
     array $headers,
     int $timeout,
     int $limit,
-    ?array $payload = null
+    array|string|null $payload = null
 ): string {
     $handle = curl_init($url);
     $response = '';
@@ -59,7 +59,7 @@ function news_editorial_request(
 
     if ($payload !== null) {
         curl_setopt($handle, CURLOPT_POST, true);
-        curl_setopt($handle, CURLOPT_POSTFIELDS, json_encode(
+        curl_setopt($handle, CURLOPT_POSTFIELDS, is_string($payload) ? $payload : json_encode(
             $payload,
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
         ));
@@ -223,7 +223,7 @@ function news_editorial_collect(array $config, array $seen): array
     foreach ($candidates as $item) {
         $url = $item['source']['url'];
         $topicKey = 'topic:' . $item['topicKey'];
-        if ((($config['editorial_mode'] ?? 'rss') === 'openai' && !$item['omitSource']) ||
+        if ((($config['editorial_mode'] ?? 'rss') !== 'rss' && !$item['omitSource']) ||
             isset($known[$url]) || isset($known[$topicKey])) {
             continue;
         }
@@ -285,6 +285,48 @@ function news_editorial_article_body(string $url): ?string
     return null;
 }
 
+function news_editorial_gigachat(array $config, string $instructions, array $sources): string
+{
+    $key = trim((string) ($config['gigachat_auth_key'] ?? ''));
+    $scope = $config['gigachat_scope'] ?? 'GIGACHAT_API_PERS';
+    if ($key === '' || !preg_match('/^[A-Za-z0-9+\/=]+$/D', $key) ||
+        !in_array($scope, ['GIGACHAT_API_PERS', 'GIGACHAT_API_B2B', 'GIGACHAT_API_CORP'], true)) {
+        throw new RuntimeException('Проверьте ключ авторизации и scope GigaChat.');
+    }
+    $bytes = random_bytes(16);
+    $bytes[6] = chr((ord($bytes[6]) & 15) | 64);
+    $bytes[8] = chr((ord($bytes[8]) & 63) | 128);
+    $requestId = vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+    $auth = json_decode(news_editorial_request('https://ngw.devices.sberbank.ru:9443/api/v2/oauth', [
+        'Accept: application/json',
+        'Content-Type: application/x-www-form-urlencoded',
+        'Authorization: Basic ' . $key,
+        'RqUID: ' . $requestId,
+    ], 15, 65536, http_build_query(['scope' => $scope])), true, 16, JSON_THROW_ON_ERROR);
+    $token = $auth['access_token'] ?? null;
+    if (!is_string($token) || $token === '' || preg_match('/[\r\n]/', $token)) {
+        throw new RuntimeException('GigaChat не вернул токен доступа.');
+    }
+    $response = json_decode(news_editorial_request('https://api.giga.chat/v1/chat/completions', [
+        'Accept: application/json',
+        'Content-Type: application/json',
+        'Authorization: Bearer ' . $token,
+    ], 55, 2 * 1024 * 1024, [
+        'model' => $config['gigachat_model'] ?? 'GigaChat',
+        'messages' => [
+            ['role' => 'system', 'content' => $instructions],
+            ['role' => 'user', 'content' => json_encode($sources, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)],
+        ],
+        'max_tokens' => 1600,
+        'stream' => false,
+    ]), true, 32, JSON_THROW_ON_ERROR);
+    $output = $response['choices'][0]['message']['content'] ?? null;
+    if (!is_string($output) || ($response['choices'][0]['finish_reason'] ?? '') !== 'stop') {
+        throw new RuntimeException('GigaChat не вернул готовую статью.');
+    }
+    return trim(preg_replace('/\A```(?:json)?\s*|\s*```\z/i', '', trim($output)) ?? '');
+}
+
 function news_editorial_article(array $config, array $shortlist): array
 {
     $categories = ['Инструменты', 'Автоматизация', 'Исследования', 'Рынок'];
@@ -306,9 +348,16 @@ function news_editorial_article(array $config, array $shortlist): array
         'Не выдумывай детали, даты, цифры, результаты, оценки и доступность. Планы описывай как планы. ' .
         'Исследования описывай на уровне цели и результата, без экспериментальных инструкций. ' .
         'Опирайся на основной текст статьи. Не упоминай издание и не добавляй ссылку. Заголовок до 110 знаков, лид до 230 знаков, 3–6 абзацев по 60–400 знаков. ' .
-        'Дай отдельное описание нейтральной иллюстрации на английском. Без текста на картинке, логотипов и реальных людей. ' .
         'В полях заметки не используй HTML, Markdown и ссылки.';
 
+    if (($config['editorial_mode'] ?? 'rss') === 'gigachat') {
+        $instructions .= ' Верни только JSON-объект с полями sourceId (строка), title, summary, ' .
+            'paragraphs (массив строк) и category (одно из: ' . implode(', ', $categories) . ').';
+        $output = news_editorial_gigachat($config, $instructions, $sources);
+        return news_editorial_validate_article($output, $shortlist, $categories);
+    }
+
+    $instructions .= ' Дай отдельное описание нейтральной иллюстрации на английском. Без текста на картинке, логотипов и реальных людей.';
     $response = news_editorial_openai($config, 'responses', [
         'model' => $config['openai_text_model'] ?? 'gpt-4.1-mini',
         'store' => false,
@@ -351,10 +400,18 @@ function news_editorial_parse_article(array $response, array $shortlist, array $
             }
         }
     }
+    if (($response['status'] ?? '') !== 'completed') {
+        throw new RuntimeException('OpenAI не вернул готовую статью.');
+    }
+    return news_editorial_validate_article($output, $shortlist, $categories, true);
+}
+
+function news_editorial_validate_article(string $output, array $shortlist, array $categories, bool $needsImage = false): array
+{
     $article = json_decode($output, true, 12);
     $sourceId = is_array($article) ? ($article['sourceId'] ?? null) : null;
     $sourceIndex = is_string($sourceId) && preg_match('/^[1-5]$/D', $sourceId) ? (int) $sourceId - 1 : -1;
-    if (($response['status'] ?? '') !== 'completed' || !isset($shortlist[$sourceIndex]) ||
+    if (!isset($shortlist[$sourceIndex]) ||
         !in_array($article['category'] ?? null, $categories, true) ||
         !is_array($article['paragraphs'] ?? null) ||
         !array_is_list($article['paragraphs']) || count($article['paragraphs']) < 3 || count($article['paragraphs']) > 6) {
@@ -366,7 +423,9 @@ function news_editorial_parse_article(array $response, array $shortlist, array $
     foreach ($article['paragraphs'] as $index => $paragraph) {
         $article['paragraphs'][$index] = news_editorial_output_text($paragraph, 40, 400);
     }
-    $article['imageScene'] = news_editorial_output_text($article['imageScene'] ?? null, 12, 500, false);
+    if ($needsImage) {
+        $article['imageScene'] = news_editorial_output_text($article['imageScene'] ?? null, 12, 500, false);
+    }
     $selected = $shortlist[$sourceIndex];
     $article['source'] = $selected['source'];
     $article['omitSource'] = $selected['omitSource'];
@@ -443,9 +502,8 @@ function news_editorial_rss_preview(array $words, int $maxWords): string
     return rtrim($text, ' .,:;!?') . '…';
 }
 
-function news_editorial_rss_article(array $candidate): array
+function news_editorial_cover_bytes(string $file): string
 {
-    [$category, $file] = news_editorial_rss_cover($candidate['title']);
     $path = __DIR__ . '/covers/' . $file;
     $bytes = @file_get_contents($path, false, null, 0, 1024 * 1024 + 1);
     $info = is_string($bytes) && strlen($bytes) <= 1024 * 1024 ? @getimagesizefromstring($bytes) : false;
@@ -454,6 +512,13 @@ function news_editorial_rss_article(array $candidate): array
         throw new RuntimeException('Не найдена корректная обложка для рубрики новостей.');
     }
 
+    return $bytes;
+}
+
+function news_editorial_rss_article(array $candidate): array
+{
+    [$category, $file] = news_editorial_rss_cover($candidate['title']);
+    $bytes = news_editorial_cover_bytes($file);
     $titleWords = news_editorial_rss_words($candidate['title']);
     $excerptWords = news_editorial_rss_words($candidate['excerpt']);
     return [
@@ -472,8 +537,8 @@ function news_editorial_rss_article(array $candidate): array
 function news_build_draft(array $config, array $seen): ?array
 {
     $mode = $config['editorial_mode'] ?? 'rss';
-    if ($mode !== 'rss' && $mode !== 'openai') {
-        throw new RuntimeException('Для новостей укажите режим rss или openai.');
+    if (!in_array($mode, ['rss', 'openai', 'gigachat'], true)) {
+        throw new RuntimeException('Для новостей укажите режим rss, openai или gigachat.');
     }
 
     $candidates = news_editorial_collect($config, $seen);
@@ -481,7 +546,7 @@ function news_build_draft(array $config, array $seen): ?array
         return null;
     }
 
-    if ($mode === 'openai') {
+    if ($mode !== 'rss') {
         $readable = [];
         foreach ($candidates as $candidate) {
             try {
@@ -499,8 +564,15 @@ function news_build_draft(array $config, array $seen): ?array
             return null;
         }
         $article = news_editorial_article($config, $readable);
-        $article['imageBytes'] = news_editorial_image($config, $article['imageScene']);
-        $article['imageKind'] = 'ai';
+        if ($mode === 'gigachat') {
+            $cover = ['Инструменты' => 'tools.png', 'Автоматизация' => 'automation.png',
+                'Исследования' => 'research.png', 'Рынок' => 'market.png'];
+            $article['imageBytes'] = news_editorial_cover_bytes($cover[$article['category']]);
+            $article['imageKind'] = 'template';
+        } else {
+            $article['imageBytes'] = news_editorial_image($config, $article['imageScene']);
+            $article['imageKind'] = 'ai';
+        }
     } else {
         $article = news_editorial_rss_article($candidates[0]);
     }

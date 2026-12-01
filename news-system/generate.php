@@ -18,20 +18,23 @@ try {
         }
     }
     $mode = $config['editorial_mode'] ?? 'rss';
-    if (!in_array($mode, ['rss', 'openai'], true)) {
-        throw new RuntimeException('Режим новостей должен быть rss или openai.');
+    if (!in_array($mode, ['rss', 'openai', 'gigachat'], true)) {
+        throw new RuntimeException('Режим новостей должен быть rss, openai или gigachat.');
     }
     if (empty($config['feeds'])) {
         throw new RuntimeException('Задайте доверенные RSS-ленты.');
     }
-    if ($mode === 'openai' && !extension_loaded('dom')) {
+    if ($mode !== 'rss' && !extension_loaded('dom')) {
         throw new RuntimeException('Для чтения статей подключите расширение PHP dom.');
     }
     if ($mode === 'openai' && empty($config['openai_api_key'])) {
         throw new RuntimeException('Для режима openai нужен ключ OpenAI.');
     }
+    if ($mode === 'gigachat' && empty($config['gigachat_auth_key'])) {
+        throw new RuntimeException('Для режима gigachat нужен ключ авторизации GigaChat.');
+    }
     if (($argv[1] ?? '') === '--check') {
-        if ($mode === 'rss') {
+        if ($mode !== 'openai') {
             foreach (['tools', 'automation', 'research', 'market'] as $cover) {
                 if (!is_readable(__DIR__ . '/covers/' . $cover . '.png')) {
                     throw new RuntimeException('Проверьте, что файлы обложек загружены в news-system/covers/.');
@@ -51,7 +54,7 @@ try {
                 $seen[] = $record['topicKey'];
             }
             if ($found === null && $record['status'] === 'created' &&
-                ($mode !== 'openai' || ($record['omitSource'] ?? false) === true)) {
+                ($mode === 'rss' || ($record['omitSource'] ?? false) === true)) {
                 $found = $record['id'];
             }
         }

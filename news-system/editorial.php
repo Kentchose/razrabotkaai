@@ -267,13 +267,13 @@ function news_editorial_article_body(string $url, bool $full = false): ?string
     }
 
     $xpath = new DOMXPath($document);
-    foreach (['//*[@itemprop="articleBody"]', '//article'] as $selector) {
+    foreach (['//*[@itemprop="articleBody"]', '//article', '//*[contains(concat(" ", normalize-space(@class), " "), " hentry ")]'] as $selector) {
         foreach ($xpath->query($selector) as $container) {
             $paragraphs = [];
             $blocks = $full ? './/*[self::p or self::h2 or self::h3 or self::h4 or (self::li and not(.//p or .//li))]' : './/p';
             $excluded = 'ancestor-or-self::*[self::aside or self::nav or self::footer or self::form or self::button'
                 . ' or self::audio or self::video or self::figcaption or @hidden or @aria-hidden="true"'
-                . ' or @role="navigation" or @role="complementary" or contains(@class, "newsletter") or contains(@class, "social-share")]';
+                . ' or @role="navigation" or @role="complementary" or contains(@class, "newsletter") or contains(@class, "social-share") or contains(@class, "crp_related")]';
             $googleBody = 'ancestor::*[contains(concat(" ", normalize-space(@class), " "), " uni-article-paragraph__container ")]';
             $conditions = 'not(' . $excluded . ')';
             if ($xpath->query('.//*[' . $googleBody . ']', $container)->length > 0) {

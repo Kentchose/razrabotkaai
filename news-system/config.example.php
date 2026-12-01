@@ -13,6 +13,7 @@ return [
     'gigachat_auth_key' => '',
     'gigachat_scope' => 'GIGACHAT_API_PERS',
     'gigachat_model' => 'GigaChat-2',
+    'gigachat_generate_cover' => false,
     'openai_api_key' => '',
     'openai_text_model' => 'gpt-4.1-mini',
     'openai_image_model' => 'gpt-image-1',

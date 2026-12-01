@@ -273,8 +273,8 @@ function news_editorial_article_body(string $url, bool $full = false): ?string
             $blocks = $full ? './/*[self::p or self::h2 or self::h3 or self::h4 or (self::li and not(.//p or .//li))]' : './/p';
             $excluded = 'ancestor-or-self::*[self::aside or self::nav or self::footer or self::form or self::button'
                 . ' or self::audio or self::video or self::figcaption or @hidden or @aria-hidden="true"'
-                . ' or @role="navigation" or @role="complementary"]';
-            $googleBody = 'ancestor::div[contains(concat(" ", normalize-space(@class), " "), " uni-article-paragraph__container ")]';
+                . ' or @role="navigation" or @role="complementary" or contains(@class, "newsletter") or contains(@class, "social-share")]';
+            $googleBody = 'ancestor::*[contains(concat(" ", normalize-space(@class), " "), " uni-article-paragraph__container ")]';
             $conditions = 'not(' . $excluded . ')';
             if ($xpath->query('.//*[' . $googleBody . ']', $container)->length > 0) {
                 $conditions .= ' and ' . $googleBody;

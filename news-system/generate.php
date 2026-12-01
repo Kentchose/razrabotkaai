@@ -44,45 +44,61 @@ try {
         echo "Конфигурация прочитана. Проверьте, что PHP может записывать файлы в novosti/.\n";
         exit(0);
     }
-    $result = news_lock($config, 'collect', static function () use ($config, $mode): bool {
-        $records = news_lock($config, 'state', static fn(): array => news_read_drafts($config));
-        $found = null;
-        $seen = [];
-        foreach ($records as $record) {
-            $seen[] = $record['source']['url'];
-            if (isset($record['topicKey']) && is_string($record['topicKey'])) {
-                $seen[] = $record['topicKey'];
+    $runLimit = ($argv[1] ?? '') === '--one' ? 1 : 5;
+    $result = news_lock($config, 'collect', static function () use ($config, $mode, $runLimit): bool {
+        $timezone = new DateTimeZone('Europe/Moscow');
+        $today = new DateTimeImmutable('today', $timezone);
+        $dayStart = $today->getTimestamp();
+        $dayEnd = $today->modify('+1 day')->getTimestamp();
+        for ($processed = 0; $processed < $runLimit; $processed++) {
+            $records = news_lock($config, 'state', static fn(): array => news_read_drafts($config));
+            $createdToday = 0;
+            $found = null;
+            $seen = [];
+            foreach ($records as $record) {
+                $createdAt = strtotime($record['createdAt']);
+                if ($createdAt >= $dayStart && $createdAt < $dayEnd) {
+                    $createdToday++;
+                }
+                $seen[] = $record['source']['url'];
+                if (isset($record['topicKey']) && is_string($record['topicKey'])) {
+                    $seen[] = $record['topicKey'];
+                }
+                if ($found === null && $record['status'] === 'created' &&
+                    ($mode === 'rss' || ($record['omitSource'] ?? false) === true)) {
+                    $found = $record['id'];
+                }
             }
-            if ($found === null && $record['status'] === 'created' &&
-                ($mode === 'rss' || ($record['omitSource'] ?? false) === true)) {
-                $found = $record['id'];
+            if ($found === null) {
+                if ($createdToday >= 5) {
+                    echo "Дневной лимит: 5 черновиков.\n";
+                    return true;
+                }
+                $draft = news_build_draft($config, $seen);
+                if ($draft === null) {
+                    echo "Подходящей свежей новости не найдено.\n";
+                    return true;
+                }
+                news_lock($config, 'state', static function () use ($config, $draft): void {
+                    news_store_draft($config, $draft);
+                });
+                $found = $draft['id'];
             }
-        }
-        if ($found === null) {
-            $draft = news_build_draft($config, $seen);
-            if ($draft === null) {
-                echo "Подходящей свежей новости не найдено.\n";
-                return true;
-            }
-            news_lock($config, 'state', static function () use ($config, $draft): void {
-                news_store_draft($config, $draft);
-            });
-            $found = $draft['id'];
-        }
 
-        news_lock($config, 'state', static function () use ($config, $found): void {
-            $path = news_record_path($config, $found);
-            $draft = news_read_json($path);
-            $messageId = news_send_for_review($config, $draft, news_image_path($config, $draft));
-            if ($messageId <= 0) {
-                throw new RuntimeException('Telegram не вернул ID сообщения. Черновик сохранён для повтора.');
-            }
-            $draft['reviewMessageId'] = $messageId;
-            $draft['reviewChatId'] = $config['telegram_chat_id'];
-            $draft['status'] = 'review';
-            news_write_json($path, $draft, 0600);
-        });
-        echo "Черновик отправлен на проверку.\n";
+            news_lock($config, 'state', static function () use ($config, $found): void {
+                $path = news_record_path($config, $found);
+                $draft = news_read_json($path);
+                $messageId = news_send_for_review($config, $draft, news_image_path($config, $draft));
+                if ($messageId <= 0) {
+                    throw new RuntimeException('Telegram не вернул ID сообщения. Черновик сохранён для повтора.');
+                }
+                $draft['reviewMessageId'] = $messageId;
+                $draft['reviewChatId'] = $config['telegram_chat_id'];
+                $draft['status'] = 'review';
+                news_write_json($path, $draft, 0600);
+            });
+            echo "Черновик отправлен на проверку.\n";
+        }
         return true;
     }, false);
     if ($result === null) {

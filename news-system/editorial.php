@@ -271,8 +271,19 @@ function news_editorial_article_body(string $url, bool $full = false): ?string
         foreach ($xpath->query($selector) as $container) {
             $paragraphs = [];
             $blocks = $full ? './/*[self::p or self::h2 or self::h3 or self::h4 or (self::li and not(.//p or .//li))]' : './/p';
-            foreach ($xpath->query($blocks . '[not(ancestor::aside or ancestor::nav or ancestor::footer or ancestor::form)]', $container) as $node) {
+            $excluded = 'ancestor-or-self::*[self::aside or self::nav or self::footer or self::form or self::button'
+                . ' or self::audio or self::video or self::figcaption or @hidden or @aria-hidden="true"'
+                . ' or @role="navigation" or @role="complementary"]';
+            $googleBody = 'ancestor::div[contains(concat(" ", normalize-space(@class), " "), " uni-article-paragraph__container ")]';
+            $conditions = 'not(' . $excluded . ')';
+            if ($xpath->query('.//*[' . $googleBody . ']', $container)->length > 0) {
+                $conditions .= ' and ' . $googleBody;
+            }
+            foreach ($xpath->query($blocks . '[' . $conditions . ']', $container) as $node) {
                 $paragraph = news_editorial_text($node->textContent, $full ? PHP_INT_MAX : 2000);
+                if (preg_match('/^(?:facebook|linkedin|x\.com|share|copy link|email|your browser does not support (?:the )?audio(?: element)?\.?)$/iu', $paragraph)) {
+                    continue;
+                }
                 if ($full ? $paragraph !== '' : mb_strlen($paragraph, 'UTF-8') >= 50) {
                     $paragraphs[] = $paragraph;
                 }
@@ -373,6 +384,7 @@ function news_editorial_gigachat_full_article(array $config, array $candidate): 
     }
 
     $output = news_editorial_gigachat($config, $instructions .
+        ' В анонсе назови основную тему и пользу для читателя. Не перечисляй метаданные страницы, даты публикации или элементы интерфейса.' .
         ' Верни только JSON с title (10–110 знаков), summary (30–230 знаков) и category из списка: ' .
         implode(', ', $categories) . '.', [
             'title' => $candidate['title'],
